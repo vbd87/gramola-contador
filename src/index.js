@@ -62,9 +62,35 @@ function pagina({ total, ciudades, dias }, enlace) {
 <main><h1>La Gramola</h1><section><h2>Partidas empezadas</h2><p class="t">${total}</p></section>${total ? `<section><h2>Por ciudad</h2><table>${ciudades.map((r) => `<tr><td>${sitio(r)}<small>Última: ${esc(fecha(r.dia))}</small></td><td>${r.n}</td></tr>`).join('')}</table></section><section><h2>Por día</h2><table>${filas}</table></section>` : '<section><p>Todavía no hay ninguna.</p></section>'}<section><h2>Enlace para Claude</h2><p>Solo enseña estos recuentos, no permite cambiar nada. Cópialo y pégalo en el chat del proyecto.</p><p class="e">${esc(enlace)}</p></section></main></html>`;
 }
 
+/* Lee una lista o un disco públicos de Spotify para jugar con ellos. No guarda nada: ni la lista ni quién la pide */
+const abre = async (tipo, id) => {
+  const r = await fetch(`https://open.spotify.com/embed/${tipo}/${id}`, { headers: { 'Accept-Language': 'es' }, cf: { cacheTtl: tipo === 'track' ? 2592000 : 3600, cacheEverything: true } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('spotify ' + r.status);
+  const m = (await r.text()).match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/s);
+  return (m && JSON.parse(m[1]).props?.pageProps?.state?.data?.entity) || null;
+};
+async function lista(tipo, id) {
+  const e = await abre(tipo, id);
+  if (!e?.trackList) return null;
+  const s = e.trackList.filter((t) => /^spotify:track:\w{22}$/.test(t.uri || '') && t.audioPreview?.url).map((t) => [t.uri.slice(14), t.title, String(t.subtitle || '').replace(/\u00a0/g, ' '), t.audioPreview.url.split('/').pop().split('?')[0]]);
+  return { n: e.title || e.name || 'Lista', d: e.subtitle || '', img: (e.coverArt?.sources || [])[0]?.url || e.visualIdentity?.image?.[0]?.url || '', s };
+}
+const fechas = async (ids) => Object.fromEntries((await Promise.all(ids.map(async (i) => { try { return [i, +((await abre('track', i))?.releaseDate?.isoString || '').slice(0, 4) || 0]; } catch { return [i, 0]; } }))));
+
 export default {
   async fetch(req, env) {
-    const { pathname, origin } = new URL(req.url);
+    const { pathname, origin, searchParams } = new URL(req.url);
+    const pide = pathname.match(/^\/(playlist|album)\/(\w{22})$/);
+    if (pide || pathname === '/fechas') {
+      if (req.method !== 'GET' || req.headers.get('Origin') !== JUEGO) return new Response(null, { status: 403 });
+      const h = { 'Access-Control-Allow-Origin': JUEGO, 'Vary': 'Origin' };
+      try {
+        if (pide) { const l = await lista(pide[1], pide[2]); return l ? Response.json(l, { headers: { ...h, 'Cache-Control': 'private, max-age=3600' } }) : new Response(null, { status: 404, headers: h }); }
+        const ids = [...new Set((searchParams.get('ids') || '').split(','))].filter((i) => /^\w{22}$/.test(i)).slice(0, 40);
+        return Response.json(await fechas(ids), { headers: { ...h, 'Cache-Control': 'private, max-age=86400' } });
+      } catch { return new Response(null, { status: 502, headers: h }); }
+    }
     if (pathname === '/partida') {
       if (req.method !== 'POST' || req.headers.get('Origin') !== JUEGO) return new Response(null, { status: 403 });
       const c = req.cf || {};
