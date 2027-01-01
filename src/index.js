@@ -30,7 +30,8 @@ export class Cuenta extends DurableObject {
   }
 }
 
-const cuenta = (env) => env.CUENTA.get(env.CUENTA.idFromName('todo'));
+/* un recuento por juego: 'todo' es La Gramola, que nació antes */
+const cuenta = (env, juego = 'todo') => env.CUENTA.get(env.CUENTA.idFromName(juego));
 
 async function igual(a, b) {
   const h = (x) => crypto.subtle.digest('SHA-256', new TextEncoder().encode(x));
@@ -54,12 +55,16 @@ const nombre = new Intl.DisplayNames(['es'], { type: 'region' });
 const pais = (p) => { try { return nombre.of(p) || p; } catch { return p; } };
 const sitio = (r) => `<b>${esc(r.ciudad || 'Ciudad desconocida')}</b><small>${esc([r.region !== r.ciudad && r.region, r.pais && pais(r.pais)].filter(Boolean).join(', '))}</small>`;
 
-function pagina({ total, ciudades, dias }, enlace) {
+function bloque(titulo, { total, ciudades, dias }) {
   let dia = '';
   const filas = dias.map((r) => (r.dia === dia ? '' : `<tr class="d"><th colspan="2" scope="colgroup">${esc(fecha((dia = r.dia)))}</th></tr>`) + `<tr><td>${sitio(r)}</td><td>${r.n}</td></tr>`).join('');
-  return `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Partidas de La Gramola</title>
+  return `<h1>${titulo}</h1><section><h2>Partidas empezadas</h2><p class="t">${total}</p></section>${total ? `<section><h2>Por ciudad</h2><table>${ciudades.map((r) => `<tr><td>${sitio(r)}<small>Última: ${esc(fecha(r.dia))}</small></td><td>${r.n}</td></tr>`).join('')}</table></section><section><h2>Por día</h2><table>${filas}</table></section>` : '<section><p>Todavía no hay ninguna.</p></section>'}`;
+}
+
+function pagina(gramola, listillos, enlace) {
+  return `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Partidas de los juegos</title>
 <style>body{margin:0;background:#0b2226;color:#0d2529;font:17px/1.45 system-ui,sans-serif}main{max-width:640px;margin:auto;padding:20px 16px 60px}h1{color:#fff6e6;margin:8px 0}section{background:#fff6e6;border-radius:16px;padding:16px 18px;margin:16px 0}h2{margin:0 0 8px;font-size:20px}p{margin:0}.t{font-size:54px;font-weight:900;line-height:1.1}table{width:100%;border-collapse:collapse}td{padding:9px 0;border-top:1px solid #d9d0bd}td:last-child{text-align:right;font-weight:800;font-size:20px}.e{margin-top:10px;padding:12px;background:#fff;border-radius:10px;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}small{display:block;color:#55524a;font-size:15px}.d th{text-align:left;padding:16px 0 6px;color:#a52a20}</style>
-<main><h1>La Gramola</h1><section><h2>Partidas empezadas</h2><p class="t">${total}</p></section>${total ? `<section><h2>Por ciudad</h2><table>${ciudades.map((r) => `<tr><td>${sitio(r)}<small>Última: ${esc(fecha(r.dia))}</small></td><td>${r.n}</td></tr>`).join('')}</table></section><section><h2>Por día</h2><table>${filas}</table></section>` : '<section><p>Todavía no hay ninguna.</p></section>'}<section><h2>Enlace para Claude</h2><p>Solo enseña estos recuentos, no permite cambiar nada. Cópialo y pégalo en el chat del proyecto.</p><p class="e">${esc(enlace)}</p></section></main></html>`;
+<main>${bloque('La Gramola', gramola)}${bloque('Listillos', listillos)}<section><h2>Enlace para Claude</h2><p>Solo enseña estos recuentos, no permite cambiar nada. Cópialo y pégalo en el chat del proyecto.</p><p class="e">${esc(enlace)}</p></section></main></html>`;
 }
 
 /* Lee una lista o un disco públicos de Spotify para jugar con ellos. No guarda nada: ni la lista ni quién la pide */
@@ -91,23 +96,23 @@ export default {
         return Response.json(await fechas(ids), { headers: { ...h, 'Cache-Control': 'private, max-age=86400' } });
       } catch { return new Response(null, { status: 502, headers: h }); }
     }
-    if (pathname === '/partida') {
+    if (pathname === '/partida' || pathname === '/listillos/partida') {
       if (req.method !== 'POST' || req.headers.get('Origin') !== JUEGO) return new Response(null, { status: 403 });
       const c = req.cf || {};
-      try { await cuenta(env).sumar(hoy(), corto(c.city), corto(c.region), corto(c.country)); } catch { /* si falla, el juego no se entera */ }
+      try { await cuenta(env, pathname === '/partida' ? 'todo' : 'listillos').sumar(hoy(), corto(c.city), corto(c.region), corto(c.country)); } catch { /* si falla, el juego no se entera */ }
       return new Response(null, { status: 204, headers: { 'Access-Control-Allow-Origin': JUEGO } });
     }
-    const lee = pathname.match(/^\/ver\/([0-9a-f]{32})$/);
+    const lee = pathname.match(/^\/ver\/([0-9a-f]{32})(\/listillos)?$/);
     if (lee && req.method === 'GET') {
       const c = cuenta(env);
       if (!(await igual(lee[1], await c.llave()))) return new Response(null, { status: 404 });
-      return Response.json(await c.ver(), { headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
+      return Response.json(await (lee[2] ? cuenta(env, 'listillos') : c).ver(), { headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
     }
     if (pathname !== '/' || req.method !== 'GET') return new Response(null, { status: 404 });
     const fija = { 'Cache-Control': 'no-store', 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" };
     if (!env.CLAVE) return new Response('<meta charset="utf-8">Falta la contraseña. En Cloudflare: Settings, Variables and Secrets, añade CLAVE.', { status: 503, headers: fija });
     if (!(await entra(req, env))) return new Response('<meta charset="utf-8">Contraseña incorrecta.', { status: 401, headers: { ...fija, 'WWW-Authenticate': 'Basic realm="La Gramola", charset="UTF-8"' } });
     const c = cuenta(env);
-    return new Response(pagina(await c.ver(), `${origin}/ver/${await c.llave()}`), { headers: fija });
+    return new Response(pagina(await c.ver(), await cuenta(env, 'listillos').ver(), `${origin}/ver/${await c.llave()}`), { headers: fija });
   },
 };
